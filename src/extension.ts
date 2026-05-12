@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
+import { createHash } from 'crypto';
 import { parseToolCallArguments, type ToolCall } from './tool-parser';
 import { mapNativeReasoningEffort, type NativeReasoningEffort } from './reasoning-effort';
 
@@ -17,12 +18,16 @@ const SECRET_KEY = 'deepseek.apiKey';
 const LAST_PAYLOAD_KEY = 'deepseek.lastPayload';
 const LAST_REASONING_KEY = 'deepseek.lastReasoningContent';
 const TRANSCRIPT_KEY = 'deepseek.transcript.v1';
+const REASONING_BY_MESSAGE_KEY = 'deepseek.reasoningByMessageId.v1';
+const REASONING_INDEX_KEY = 'deepseek.reasoningIndex.v1';
+const REASONING_CACHE_MAX_BYTES = 10 * 1024 * 1024;
+const REASONING_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const V4_MODELS = new Set(['deepseek-v4-flash', 'deepseek-v4-pro']);
-const DSML_WINDOW_CHARS = 24;
-const DSML_OPEN = '<｜｜DSML｜｜';
-const DSML_CLOSE = '</｜｜DSML｜｜>';
-const MAX_TRANSCRIPT_TURNS = 10;
-const THINKING_SUFFIX = '-thinking';
+const SYSTEM_PROMPT = [
+  'You are DeepSeek, an expert software engineering assistant.',
+  'Use JSON tool_calls for tool invocation and never emit DSML/XML markup.',
+  'When tools are needed, call them with strict JSON arguments only.'
+].join(' ');
 
 type DeepSeekTurn = {
   role: 'user' | 'assistant' | 'tool' | 'system';
@@ -30,7 +35,12 @@ type DeepSeekTurn = {
   reasoning_content?: string;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
+  assistant_message_id?: string;
 };
+
+type ReasoningCacheEntry = { reasoning: string; updatedAt: number };
+type ReasoningCache = Record<string, ReasoningCacheEntry>;
+type ReasoningIndex = Record<string, { updatedAt: number; size: number }>;
 
 function cfg() {
   return vscode.workspace.getConfiguration('deepseekChat');
@@ -38,11 +48,6 @@ function cfg() {
 
 function selectedModelId(): string {
   return String(cfg().get('selectedModel') || '').trim();
-}
-
-function selectedReasoningEffort(): 'high' | 'max' {
-  const value = String(cfg().get('reasoningEffort') || 'max').toLowerCase();
-  return value === 'high' ? 'high' : 'max';
 }
 
 async function getApiKey(ctx: vscode.ExtensionContext) {
@@ -65,62 +70,32 @@ async function fetchV4Models(ctx: vscode.ExtensionContext): Promise<DeepSeekMode
   if (!resp.ok) throw new Error(`Model list failed: ${resp.status}`);
   const payload = (await resp.json()) as { data?: DeepSeekModel[] };
   const models = (Array.isArray(payload.data) ? payload.data : []).filter((m) => V4_MODELS.has(String(m.id || '')));
-  const infos: DeepSeekModelInfo[] = [];
-  for (const m of models) {
-    infos.push({
-      id: m.id,
-      name: m.id,
-      family: 'deepseek-v4',
-      version: 'v4',
-      maxInputTokens: 1_000_000,
-      maxOutputTokens: 384_000,
-      detail: 'non-thinking',
-      tooltip: `${m.id} (non-thinking)`,
-      capabilities: { toolCalling: true, reasoningEffort: true }
-    });
-    infos.push({
-      id: `${m.id}${THINKING_SUFFIX}`,
-      name: m.id,
-      family: 'deepseek-v4',
-      version: 'v4',
-      maxInputTokens: 1_000_000,
-      maxOutputTokens: 384_000,
-      detail: 'thinking',
-      tooltip: `${m.id} (thinking)`,
-      capabilities: { toolCalling: true, reasoningEffort: true }
-    });
-  }
-  return infos;
+  return models.map((m) => ({
+    id: m.id,
+    name: m.id,
+    family: 'deepseek-v4',
+    version: 'v4',
+    maxInputTokens: 1_000_000,
+    maxOutputTokens: 384_000,
+    detail: 'DeepSeek v4',
+    tooltip: m.id,
+    capabilities: { toolCalling: true, reasoningEffort: true }
+  }));
 }
 
 function fallbackV4Models(): DeepSeekModelInfo[] {
   const base = ['deepseek-v4-flash', 'deepseek-v4-pro'];
-  const infos: DeepSeekModelInfo[] = [];
-  for (const m of base) {
-    infos.push({
-      id: m,
-      name: m,
-      family: 'deepseek-v4',
-      version: 'v4',
-      maxInputTokens: 1_000_000,
-      maxOutputTokens: 384_000,
-      detail: 'non-thinking',
-      tooltip: `${m} (non-thinking)`,
-      capabilities: { toolCalling: true, reasoningEffort: true }
-    });
-    infos.push({
-      id: `${m}${THINKING_SUFFIX}`,
-      name: m,
-      family: 'deepseek-v4',
-      version: 'v4',
-      maxInputTokens: 1_000_000,
-      maxOutputTokens: 384_000,
-      detail: 'thinking',
-      tooltip: `${m} (thinking)`,
-      capabilities: { toolCalling: true, reasoningEffort: true }
-    });
-  }
-  return infos;
+  return base.map((m) => ({
+    id: m,
+    name: m,
+    family: 'deepseek-v4',
+    version: 'v4',
+    maxInputTokens: 1_000_000,
+    maxOutputTokens: 384_000,
+    detail: 'DeepSeek v4',
+    tooltip: m,
+    capabilities: { toolCalling: true, reasoningEffort: true }
+  }));
 }
 
 function transcriptSessionKey(modelId: string): string {
@@ -128,34 +103,8 @@ function transcriptSessionKey(modelId: string): string {
   return `${root}::${modelId}`;
 }
 
-function ensureSystemPrefix(transcript: DeepSeekTurn[], modelId: string): DeepSeekTurn[] {
-  if (transcript.length > 0 && transcript[0].role === 'system') return transcript;
-  const system: DeepSeekTurn = {
-    role: 'system',
-    content: 'You are DeepSeek. Use only JSON tool_calls for tool invocation. Do not emit DSML tags.'
-  };
-  return [system, ...transcript];
-}
-
-function pruneTranscript(transcript: DeepSeekTurn[]): DeepSeekTurn[] {
-  const system = transcript[0]?.role === 'system' ? transcript[0] : undefined;
-  let rest = system ? transcript.slice(1) : transcript.slice();
-
-  if (rest.length <= MAX_TRANSCRIPT_TURNS) return transcript;
-
-  rest = rest.slice(-MAX_TRANSCRIPT_TURNS);
-
-  // Keep causal ordering valid: never start with a dangling tool turn.
-  while (rest.length > 0 && rest[0].role === 'tool') {
-    rest.shift();
-  }
-
-  return system ? [system, ...rest] : rest;
-}
-
 function toRequestMessages(transcript: DeepSeekTurn[]): any[] {
-  const pruned = pruneTranscript(transcript);
-  return pruned.map((turn, turnIdx) => {
+  return transcript.map((turn, turnIdx) => {
     let content = typeof turn.content === 'string' ? turn.content : JSON.stringify(turn.content || '');
     content = content.trim();
     if (turnIdx > 0) {
@@ -172,9 +121,9 @@ function toRequestMessages(transcript: DeepSeekTurn[]): any[] {
     };
 
     if (turn.role === 'assistant') {
-      // MANDATORY V4 HANDSHAKE: round-trip reasoning on assistant history turns.
-      msg.reasoning_content = turn.reasoning_content || '';
-
+      if (typeof turn.reasoning_content === 'string' && turn.reasoning_content.trim().length > 0) {
+        msg.reasoning_content = turn.reasoning_content;
+      }
       if (turn.tool_calls && turn.tool_calls.length > 0) {
         msg.tool_calls = turn.tool_calls.map((tc: any, i: number) => {
           const callId = tc.id || tc.tool_call_id || (tc.function && tc.function.id) || `call_${turnIdx}_${i}`;
@@ -198,6 +147,146 @@ function toRequestMessages(transcript: DeepSeekTurn[]): any[] {
 
     return msg;
   });
+}
+
+function messageText(msg: vscode.LanguageModelChatRequestMessage): string {
+  return msg.content.map((p: any) => (typeof p?.value === 'string' ? p.value : typeof p?.text === 'string' ? p.text : '')).join('\n').trim();
+}
+
+function sanitizeAssistantContent(content: string): string {
+  const text = String(content || '');
+  const half = Math.floor(text.length / 2);
+  if (text.length > 20 && text.slice(0, half).trim() === text.slice(half).trim()) {
+    return text.slice(0, half).trim();
+  }
+  return text;
+}
+
+function reasoningKeyForAssistant(content: string, assistantIndex: number): string {
+  return createHash('sha256').update(`${content}${assistantIndex}`).digest('hex');
+}
+
+function reasoningStorageKey(hash: string): string {
+  return `${REASONING_BY_MESSAGE_KEY}.${hash}`;
+}
+
+function pruneReasoningCache(cache: ReasoningCache): ReasoningCache {
+  const now = Date.now();
+  const pruned: ReasoningCache = {};
+  for (const [k, v] of Object.entries(cache)) {
+    if (!v || typeof v.reasoning !== 'string') continue;
+    if (now - Number(v.updatedAt || 0) > REASONING_CACHE_MAX_AGE_MS) continue;
+    pruned[k] = v;
+  }
+  let size = Buffer.byteLength(JSON.stringify(pruned), 'utf8');
+  if (size <= REASONING_CACHE_MAX_BYTES) return pruned;
+  const keysByOldest = Object.keys(pruned).sort((a, b) => Number(pruned[a].updatedAt) - Number(pruned[b].updatedAt));
+  for (const key of keysByOldest) {
+    delete pruned[key];
+    size = Buffer.byteLength(JSON.stringify(pruned), 'utf8');
+    if (size <= REASONING_CACHE_MAX_BYTES) break;
+  }
+  return pruned;
+}
+
+async function pruneReasoningWorkspaceCache(ctx: vscode.ExtensionContext): Promise<void> {
+  const index = (ctx.workspaceState.get<ReasoningIndex>(REASONING_INDEX_KEY) || {});
+  const now = Date.now();
+  const freshEntries = Object.entries(index).filter(([, meta]) => now - Number(meta.updatedAt || 0) <= REASONING_CACHE_MAX_AGE_MS);
+  let working: ReasoningIndex = Object.fromEntries(freshEntries);
+  for (const [k, meta] of Object.entries(index)) {
+    if (working[k]) continue;
+    await ctx.workspaceState.update(reasoningStorageKey(k), undefined);
+    void meta;
+  }
+  let total = Object.values(working).reduce((sum, m) => sum + Number(m.size || 0), 0);
+  if (total > REASONING_CACHE_MAX_BYTES) {
+    const oldest = Object.entries(working).sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+    for (const [k, meta] of oldest) {
+      if (total <= REASONING_CACHE_MAX_BYTES) break;
+      await ctx.workspaceState.update(reasoningStorageKey(k), undefined);
+      total -= Number(meta.size || 0);
+      delete working[k];
+    }
+  }
+  await ctx.workspaceState.update(REASONING_INDEX_KEY, working);
+}
+
+async function persistReasoningEntry(ctx: vscode.ExtensionContext, key: string, reasoning: string): Promise<void> {
+  if (!reasoning || !reasoning.trim()) return;
+  await ctx.workspaceState.update(reasoningStorageKey(key), reasoning);
+  const index = (ctx.workspaceState.get<ReasoningIndex>(REASONING_INDEX_KEY) || {});
+  index[key] = { updatedAt: Date.now(), size: Buffer.byteLength(reasoning, 'utf8') };
+  await ctx.workspaceState.update(REASONING_INDEX_KEY, index);
+  await pruneReasoningWorkspaceCache(ctx);
+}
+
+function hydrateReasoningPayload(
+  vsMessages: readonly vscode.LanguageModelChatRequestMessage[],
+  requestMessages: any[],
+  workspaceState: vscode.Memento
+): any[] {
+  const assistantReasoning: string[] = [];
+  let assistantIndex = 0;
+  for (let i = 0; i < vsMessages.length; i++) {
+    const m = vsMessages[i];
+    if (m.role === vscode.LanguageModelChatMessageRole.Assistant) {
+      const key = reasoningKeyForAssistant(messageText(m), assistantIndex++);
+      const hit = workspaceState.get<string>(reasoningStorageKey(key));
+      assistantReasoning.push(typeof hit === 'string' ? hit : '');
+    }
+  }
+  let assistantTurnIdx = 0;
+  for (const msg of requestMessages) {
+    if (msg?.role !== 'assistant') continue;
+    const persisted = assistantReasoning[assistantTurnIdx++];
+    if (typeof persisted === 'string' && persisted.length > 0) {
+      msg.reasoning_content = persisted;
+    }
+  }
+  return requestMessages;
+}
+
+function toRequestMessagesFromVsHistory(
+  messages: readonly vscode.LanguageModelChatRequestMessage[],
+  workspaceState: vscode.Memento
+): any[] {
+  const out: any[] = [];
+  let assistantIndex = 0;
+  const lastIndex = messages.length - 1;
+  const prunePattern = /<(instructions|skills|agents|workspace_info|context|environment_info)>[\s\S]*?<\/\1>/gi;
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    const isLast = i === lastIndex;
+    let content = messageText(msg);
+    if (msg.role === vscode.LanguageModelChatMessageRole.User) {
+      if (!isLast) {
+        content = content.replace(prunePattern, '[Context Pruned]');
+        if (content.includes('# AGENTS (Scaffolding)')) {
+          content = 'Instructions Provided (Pruned for history)';
+        }
+      }
+      if (content) out.push({ role: 'user', content });
+      continue;
+    }
+    if (msg.role === vscode.LanguageModelChatMessageRole.Assistant) {
+      content = sanitizeAssistantContent(content);
+      if (!isLast) {
+        content = content.replace(prunePattern, '[Context Pruned]');
+        if (content.includes('# AGENTS (Scaffolding)')) {
+          content = 'Instructions Provided (Pruned for history)';
+        }
+      }
+      const mapped: any = { role: 'assistant', content };
+      const key = reasoningKeyForAssistant(content, assistantIndex++);
+      const persisted = workspaceState.get<string>(reasoningStorageKey(key));
+      if (typeof persisted === 'string' && persisted.trim().length > 0) {
+        mapped.reasoning_content = persisted;
+      }
+      out.push(mapped);
+    }
+  }
+  return out;
 }
 
 function buildToolsSchema() {
@@ -335,7 +424,7 @@ async function listTaskMetadata(): Promise<Record<string, unknown>> {
   };
 }
 
-type StreamMessage = { content: string; reasoningContent: string; toolCalls: ToolCall[]; rawEndedWithPartialTag: boolean };
+type StreamMessage = { content: string; reasoningContent: string; toolCalls: ToolCall[] };
 
 async function readDeepSeekStream(
   url: string,
@@ -363,13 +452,9 @@ async function readDeepSeekStream(
   const reader = resp.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
-  let windowBuf = '';
-  let inDsml = false;
-  let dsmlBuf = '';
   let content = '';
   let reasoningContent = '';
   let reasoningStarted = false;
-  let rawEndedWithPartialTag = false;
   let toolCalls: ToolCall[] = [];
 
   while (true) {
@@ -393,6 +478,9 @@ async function readDeepSeekStream(
       if (typeof delta.reasoning_content === 'string') {
         reasoningContent += delta.reasoning_content;
         trace.append(delta.reasoning_content);
+        const reasoningPart = new vscode.LanguageModelTextPart(delta.reasoning_content) as any;
+        reasoningPart.metadata = { isReasoning: true };
+        progress.report(reasoningPart);
         if (!reasoningStarted) {
           progress.report({ message: 'Thinking...' } as any);
           reasoningStarted = true;
@@ -403,26 +491,11 @@ async function readDeepSeekStream(
       }
       const chunk = String(delta.content || '');
       if (!chunk) continue;
-      windowBuf = (windowBuf + chunk).slice(-DSML_WINDOW_CHARS);
-      if (!inDsml && (windowBuf.includes(DSML_OPEN) || /<\s*DSML\b/.test(windowBuf))) {
-        inDsml = true;
-        dsmlBuf = '';
-        progress.report(new vscode.LanguageModelTextPart('DeepSeek is preparing an edit...'));
-      }
-      if (inDsml) {
-        dsmlBuf += chunk;
-        if (chunk.includes(DSML_CLOSE)) inDsml = false;
-        continue;
-      }
       content += chunk;
       progress.report(new vscode.LanguageModelTextPart(chunk));
     }
   }
-  if (inDsml || /<｜｜DSML｜｜[^>]*$/.test(content)) {
-    rawEndedWithPartialTag = true;
-    trace.appendLine('\n[trace] partial DSML tag discarded at stream end');
-  }
-  return { content, reasoningContent, toolCalls, rawEndedWithPartialTag };
+  return { content, reasoningContent, toolCalls };
 }
 
 async function setApiKeyCommand(ctx: vscode.ExtensionContext) {
@@ -461,6 +534,26 @@ async function setReasoningEffortCommand() {
   if (!pick) return;
   await cfg().update('reasoningEffort', pick.value, vscode.ConfigurationTarget.Workspace);
   vscode.window.showInformationMessage(`DeepSeek thinking level set to ${pick.label}.`);
+}
+
+function toLanguageModelError(err: unknown): vscode.LanguageModelError {
+  const message = String((err as any)?.message || err || 'Language model request failed');
+  if (/\b401\b|\b403\b|invalid api key|unauthorized/i.test(message)) {
+    return vscode.LanguageModelError.NoPermissions('Invalid API Key');
+  }
+  if (/\b429\b|\b503\b|overloaded|rate limit|capacity/i.test(message)) {
+    return vscode.LanguageModelError.Blocked('Model is overloaded');
+  }
+  if (/\b404\b|not found/i.test(message)) {
+    return vscode.LanguageModelError.NotFound(message);
+  }
+  return new vscode.LanguageModelError(message);
+}
+
+function logPayloadStats(trace: vscode.OutputChannel, payload: { messages?: Array<{ content?: string }> }): void {
+  const items = Array.isArray(payload.messages) ? payload.messages : [];
+  const totalChars = items.reduce((sum, m) => sum + String(m?.content || '').length, 0);
+  trace.appendLine(`[payload] messages=${items.length} chars=${totalChars}`);
 }
 
 export function activate(ctx: vscode.ExtensionContext) {
@@ -572,41 +665,38 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (!modelId.startsWith('deepseek-v4-')) throw new Error(`Provider drift detected: expected DeepSeek v4 model, got '${modelId || '(empty)'}'`);
 
       const apiKey = await requireApiKey(ctx);
-      const isThinkingVariant = modelId.endsWith(THINKING_SUFFIX);
-      const baseModelFromPicker = isThinkingVariant ? modelId.slice(0, -THINKING_SUFFIX.length) : modelId;
+      const baseModelFromPicker = modelId;
       const baseModelFromSetting = selectedModelId();
       const baseModel = baseModelFromPicker || baseModelFromSetting || 'deepseek-v4-flash';
       const extendedOptions = options as ExtendedOptions;
       const nativeReasoningEffort = extendedOptions.reasoningEffort;
       const mappedNative = mapNativeReasoningEffort(nativeReasoningEffort);
-      const configuredThinkingEffort = selectedReasoningEffort();
-      const effectiveThinkingType = isThinkingVariant
-        ? 'enabled'
-        : (nativeReasoningEffort ? mappedNative.thinkingType : 'disabled');
-      const effectiveReasoningEffort = isThinkingVariant
-        ? configuredThinkingEffort
-        : mappedNative.reasoningEffort;
+      const effectiveThinkingType = nativeReasoningEffort ? mappedNative.thinkingType : 'disabled';
+      const effectiveReasoningEffort = nativeReasoningEffort ? mappedNative.reasoningEffort : undefined;
 
       const abortController = new AbortController();
       const cancelSub = token.onCancellationRequested(() => abortController.abort());
-      const sessionKey = transcriptSessionKey(modelId);
-      const all = (ctx.workspaceState.get<Record<string, DeepSeekTurn[]>>(TRANSCRIPT_KEY) || {});
-      let transcript: DeepSeekTurn[] = Array.isArray(all[sessionKey]) ? all[sessionKey] : [];
-      transcript = ensureSystemPrefix(transcript, modelId);
-      const userText = messages
-        .flatMap((m) => m.content.map((p: any) => (typeof p?.value === 'string' ? p.value : typeof p?.text === 'string' ? p.text : '')))
-        .join('\n')
-        .trim();
-      if (userText) transcript.push({ role: 'user', content: userText });
-      transcript = pruneTranscript(transcript);
-      const body: any = { model: baseModel, messages: toRequestMessages(transcript), thinking: { type: effectiveThinkingType }, stream: false, tools: buildToolsSchema(), tool_choice: 'auto' };
-      if (effectiveThinkingType === 'enabled' && effectiveReasoningEffort) body.reasoning_effort = effectiveReasoningEffort;
+      await pruneReasoningWorkspaceCache(ctx);
+      const hasUserReasoningSelection = typeof nativeReasoningEffort === 'string';
+      const payloadMessages = [
+        { role: 'system', content: SYSTEM_PROMPT },
+        ...toRequestMessagesFromVsHistory(messages, ctx.workspaceState)
+      ];
+      const tools = buildToolsSchema();
+      const body: any = { model: baseModel, messages: payloadMessages, thinking: { type: effectiveThinkingType }, stream: true, tools, tool_choice: 'auto' };
+      if (hasUserReasoningSelection && effectiveReasoningEffort) body.reasoning_effort = effectiveReasoningEffort;
 
       try {
         let finalText = '';
-        body.messages = toRequestMessages(transcript);
+        body.messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...toRequestMessagesFromVsHistory(messages, ctx.workspaceState)];
         await ctx.globalState.update(LAST_PAYLOAD_KEY, JSON.stringify(body, null, 2));
-        const first = await readDeepSeekStream(`${baseUrl()}/chat/completions`, body, apiKey, progress, trace, abortController.signal);
+        logPayloadStats(trace, body);
+        let first: StreamMessage;
+        try {
+          first = await readDeepSeekStream(`${baseUrl()}/chat/completions`, body, apiKey, progress, trace, abortController.signal);
+        } catch (e) {
+          throw toLanguageModelError(e);
+        }
         const explicitToolCalls = first.toolCalls;
         const content = String(first.content || '');
         const reasoningContent = first.reasoningContent || undefined;
@@ -614,46 +704,60 @@ export function activate(ctx: vscode.ExtensionContext) {
         if (explicitToolCalls.length > 0) {
           const normalizedToolCalls = explicitToolCalls.map((tc: any, i: number) => ({
             ...tc,
-            id: String(tc?.id || tc?.tool_call_id || `call_${transcript.length}_${i}`),
+            id: String(tc?.id || tc?.tool_call_id || `call_${messages.length}_${i}`),
             function: {
               ...tc?.function,
               name: String(tc?.function?.name || tc?.name || 'unknown_tool')
             }
           }));
-          const assistantTurn: any = { role: 'assistant', content, tool_calls: normalizedToolCalls };
+          const assistantTurn: DeepSeekTurn = { role: 'assistant', content, tool_calls: normalizedToolCalls, reasoning_content: reasoningContent };
           const persistedReasoning = reasoningContent || String(ctx.workspaceState.get<string>(LAST_REASONING_KEY) || '');
-          assistantTurn.reasoning_content = persistedReasoning || '';
-          transcript.push(assistantTurn);
+          if (persistedReasoning) {
+            const assistantIndex = messages.filter((m) => m.role === vscode.LanguageModelChatMessageRole.Assistant).length;
+            const key = reasoningKeyForAssistant(assistantTurn.content, assistantIndex);
+            await persistReasoningEntry(ctx, key, persistedReasoning);
+          }
+          const toolResults: DeepSeekTurn[] = [];
           for (const tc of normalizedToolCalls) {
             const runtimeToolToken = (options as any)?.toolInvocationToken;
             const { content: result, id: verifiedId } = await executeToolCall(tc, runtimeToolToken);
-            transcript.push({ role: 'tool', tool_call_id: verifiedId, content: result });
+            toolResults.push({ role: 'tool', tool_call_id: verifiedId, content: result });
           }
-          // Atomic persistence before the follow-up API call.
-          const pruned = pruneTranscript(transcript);
-          all[sessionKey] = pruned;
-          await ctx.workspaceState.update(TRANSCRIPT_KEY, all);
-          transcript = pruned;
+          const followupMessages = [
+            { role: 'system', content: SYSTEM_PROMPT },
+            ...toRequestMessagesFromVsHistory(messages, ctx.workspaceState),
+            ...toRequestMessages([assistantTurn, ...toolResults])
+          ];
           const finalizeBody: any = {
             model: baseModel,
-            messages: toRequestMessages(transcript),
+            messages: followupMessages,
             thinking: { type: effectiveThinkingType },
-            stream: false,
-            reasoning_effort: effectiveReasoningEffort
+            stream: true
           };
-          if (effectiveThinkingType !== 'enabled' || !effectiveReasoningEffort) delete finalizeBody.reasoning_effort;
+          if (hasUserReasoningSelection && effectiveReasoningEffort) finalizeBody.reasoning_effort = effectiveReasoningEffort;
           await ctx.globalState.update(LAST_PAYLOAD_KEY, JSON.stringify(finalizeBody, null, 2));
-          const second = await readDeepSeekStream(`${baseUrl()}/chat/completions`, finalizeBody, apiKey, progress, trace, abortController.signal);
+          logPayloadStats(trace, finalizeBody);
+          let second: StreamMessage;
+          try {
+            second = await readDeepSeekStream(`${baseUrl()}/chat/completions`, finalizeBody, apiKey, progress, trace, abortController.signal);
+          } catch (e) {
+            throw toLanguageModelError(e);
+          }
           finalText = sanitizeFinalText(String(second.content || ''));
-          transcript.push({ role: 'assistant', content: finalText, reasoning_content: second.reasoningContent || undefined });
-        } else if (/<\s*read_file\b/i.test(content) || /<\s*read_git_state\b/i.test(content) || /<\s*list_tasks\b/i.test(content) || /<\s*DSML\b/i.test(content)) {
-          finalText = 'Model returned non-native tool markup. Expected JSON tool_calls only.';
-          transcript.push({ role: 'assistant', content: finalText, reasoning_content: reasoningContent });
+          const finalReasoning = second.reasoningContent || undefined;
+          if (finalReasoning) {
+            const assistantIndex = messages.filter((m) => m.role === vscode.LanguageModelChatMessageRole.Assistant).length;
+            const key = reasoningKeyForAssistant(finalText, assistantIndex);
+            await persistReasoningEntry(ctx, key, finalReasoning);
+          }
         } else {
           finalText = sanitizeFinalText(content);
-          transcript.push({ role: 'assistant', content: finalText, reasoning_content: reasoningContent });
+          if (reasoningContent) {
+            const assistantIndex = messages.filter((m) => m.role === vscode.LanguageModelChatMessageRole.Assistant).length;
+            const key = reasoningKeyForAssistant(finalText, assistantIndex);
+            await persistReasoningEntry(ctx, key, reasoningContent);
+          }
         }
-        transcript = pruneTranscript(transcript);
         if (!finalText) finalText = 'No final answer returned after tool execution.';
         await persistPlanMemory(ctx, finalText);
         const handoff = extractSubAgentSuggestion(finalText);
@@ -662,9 +766,6 @@ export function activate(ctx: vscode.ExtensionContext) {
         }
         progress.report(new vscode.LanguageModelTextPart(finalText));
       } finally {
-        transcript = pruneTranscript(transcript);
-        all[sessionKey] = transcript;
-        await ctx.workspaceState.update(TRANSCRIPT_KEY, all);
         cancelSub.dispose();
       }
     },

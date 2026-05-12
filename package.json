@@ -2,7 +2,7 @@
   "name": "deepseek-chat-agent",
   "displayName": "DeepSeek Chat Pro",
   "description": "Native VS Code language model chat provider backed by DeepSeek v4 APIs.",
-  "version": "0.1.4",
+  "version": "0.1.11",
   "publisher": "TheDocIsInPlay",
   "license": "MIT",
   "engines": {
