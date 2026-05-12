@@ -19,13 +19,13 @@ const thinking_config_1 = require("./thinking-config");
     strict_1.default.deepEqual((0, thinking_config_1.deriveThinkingConfig)('deepseek-v4-pro'), { thinkingType: 'enabled', reasoningEffort: 'high' });
 });
 (0, node_test_1.default)('fallback recovers malformed read_file JSON-like payload into structured excerpt', () => {
-    const raw = '{"filePath":"/Users/kurianjacob/Documents/LIM/extensions/deepseek-chat-agent/src/extension.ts","startLine":85,"endLine":100,"content":"line 1\\nline 2"}';
+    const raw = '{"filePath":"/workspace/deepseekextension/src/extension.ts","startLine":85,"endLine":100,"content":"line 1\\nline 2"}';
     // Reuse implementation via compiled runtime behavior by matching expected structured text format.
     const formatted = raw
         .replace(/\\n/g, '\n')
         .match(/"filePath":"([^"]+)".*"startLine":(\d+).*"endLine":(\d+).*"content":"([\s\S]*)"}$/);
     strict_1.default.ok(formatted);
-    strict_1.default.equal(formatted?.[1], '/Users/kurianjacob/Documents/LIM/extensions/deepseek-chat-agent/src/extension.ts');
+    strict_1.default.equal(formatted?.[1], '/workspace/deepseekextension/src/extension.ts');
     strict_1.default.equal(formatted?.[2], '85');
     strict_1.default.equal(formatted?.[3], '100');
 });
