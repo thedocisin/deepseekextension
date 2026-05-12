@@ -38,7 +38,7 @@ exports.deactivate = deactivate;
 const vscode = __importStar(require("vscode"));
 const path = __importStar(require("path"));
 const tool_parser_1 = require("./tool-parser");
-const thinking_config_1 = require("./thinking-config");
+const reasoning_effort_1 = require("./reasoning-effort");
 const SECRET_KEY = 'deepseek.apiKey';
 const LAST_PAYLOAD_KEY = 'deepseek.lastPayload';
 const LAST_REASONING_KEY = 'deepseek.lastReasoningContent';
@@ -48,11 +48,16 @@ const DSML_WINDOW_CHARS = 24;
 const DSML_OPEN = '<｜｜DSML｜｜';
 const DSML_CLOSE = '</｜｜DSML｜｜>';
 const MAX_TRANSCRIPT_TURNS = 10;
+const THINKING_SUFFIX = '-thinking';
 function cfg() {
     return vscode.workspace.getConfiguration('deepseekChat');
 }
 function selectedModelId() {
     return String(cfg().get('selectedModel') || '').trim();
+}
+function selectedReasoningEffort() {
+    const value = String(cfg().get('reasoningEffort') || 'max').toLowerCase();
+    return value === 'high' ? 'high' : 'max';
 }
 async function getApiKey(ctx) {
     return ctx.secrets.get(SECRET_KEY);
@@ -74,52 +79,60 @@ async function fetchV4Models(ctx) {
     const payload = (await resp.json());
     const models = (Array.isArray(payload.data) ? payload.data : []).filter((m) => V4_MODELS.has(String(m.id || '')));
     const infos = [];
-    const variants = [
-        { suffix: 'thinking-high', thinking: 'enabled', effort: 'high', detail: 'thinking enabled, effort high' },
-        { suffix: 'thinking-max', thinking: 'enabled', effort: 'max', detail: 'thinking enabled, effort max' },
-        { suffix: 'thinking-off', thinking: 'disabled', detail: 'thinking disabled' }
-    ];
     for (const m of models) {
-        for (const v of variants) {
-            infos.push({
-                id: `${m.id}::${v.suffix}`,
-                name: m.id,
-                family: 'deepseek-v4',
-                version: 'v4',
-                maxInputTokens: 1_000_000,
-                maxOutputTokens: 384_000,
-                detail: v.detail,
-                tooltip: `${m.id} (${v.detail})`,
-                capabilities: { toolCalling: true }
-            });
-        }
+        infos.push({
+            id: m.id,
+            name: m.id,
+            family: 'deepseek-v4',
+            version: 'v4',
+            maxInputTokens: 1_000_000,
+            maxOutputTokens: 384_000,
+            detail: 'non-thinking',
+            tooltip: `${m.id} (non-thinking)`,
+            capabilities: { toolCalling: true, reasoningEffort: true }
+        });
+        infos.push({
+            id: `${m.id}${THINKING_SUFFIX}`,
+            name: m.id,
+            family: 'deepseek-v4',
+            version: 'v4',
+            maxInputTokens: 1_000_000,
+            maxOutputTokens: 384_000,
+            detail: 'thinking',
+            tooltip: `${m.id} (thinking)`,
+            capabilities: { toolCalling: true, reasoningEffort: true }
+        });
     }
     return infos;
 }
 function fallbackV4Models() {
     const base = ['deepseek-v4-flash', 'deepseek-v4-pro'];
-    const variants = [
-        { suffix: 'thinking-high', detail: 'thinking enabled, effort high' },
-        { suffix: 'thinking-max', detail: 'thinking enabled, effort max' },
-        { suffix: 'thinking-off', detail: 'thinking disabled' }
-    ];
-    const out = [];
+    const infos = [];
     for (const m of base) {
-        for (const v of variants) {
-            out.push({
-                id: `${m}::${v.suffix}`,
-                name: m,
-                family: 'deepseek-v4',
-                version: 'v4',
-                maxInputTokens: 1_000_000,
-                maxOutputTokens: 384_000,
-                detail: v.detail,
-                tooltip: `${m} (${v.detail})`,
-                capabilities: { toolCalling: true }
-            });
-        }
+        infos.push({
+            id: m,
+            name: m,
+            family: 'deepseek-v4',
+            version: 'v4',
+            maxInputTokens: 1_000_000,
+            maxOutputTokens: 384_000,
+            detail: 'non-thinking',
+            tooltip: `${m} (non-thinking)`,
+            capabilities: { toolCalling: true, reasoningEffort: true }
+        });
+        infos.push({
+            id: `${m}${THINKING_SUFFIX}`,
+            name: m,
+            family: 'deepseek-v4',
+            version: 'v4',
+            maxInputTokens: 1_000_000,
+            maxOutputTokens: 384_000,
+            detail: 'thinking',
+            tooltip: `${m} (thinking)`,
+            capabilities: { toolCalling: true, reasoningEffort: true }
+        });
     }
-    return out;
+    return infos;
 }
 function transcriptSessionKey(modelId) {
     const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || 'global';
@@ -431,6 +444,16 @@ async function showLastPayloadCommand(ctx) {
     const doc = await vscode.workspace.openTextDocument({ content: raw, language: 'json' });
     await vscode.window.showTextDocument(doc, { preview: true });
 }
+async function setReasoningEffortCommand() {
+    const pick = await vscode.window.showQuickPick([
+        { label: 'High', value: 'high', description: 'Faster thinking depth' },
+        { label: 'Max', value: 'max', description: 'Deepest thinking depth' }
+    ], { title: 'DeepSeek: Set Thinking Level' });
+    if (!pick)
+        return;
+    await cfg().update('reasoningEffort', pick.value, vscode.ConfigurationTarget.Workspace);
+    vscode.window.showInformationMessage(`DeepSeek thinking level set to ${pick.label}.`);
+}
 function activate(ctx) {
     const trace = vscode.window.createOutputChannel('DeepSeek Trace');
     ctx.subscriptions.push(trace);
@@ -502,6 +525,7 @@ function activate(ctx) {
     }));
     ctx.subscriptions.push(vscode.commands.registerCommand('deepseek.setApiKey', () => setApiKeyCommand(ctx)));
     ctx.subscriptions.push(vscode.commands.registerCommand('deepseek.selectModel', () => selectModelCommand(ctx)));
+    ctx.subscriptions.push(vscode.commands.registerCommand('deepseek.setReasoningEffort', () => setReasoningEffortCommand()));
     ctx.subscriptions.push(vscode.commands.registerCommand('deepseek.showLastPayload', () => showLastPayloadCommand(ctx)));
     ctx.subscriptions.push(vscode.commands.registerCommand('deepseek.openChat', async () => vscode.commands.executeCommand('workbench.action.chat.open')));
     ctx.subscriptions.push(vscode.commands.registerCommand('deepseek.switchContext', async (target) => {
@@ -525,13 +549,20 @@ function activate(ctx) {
             if (!modelId.startsWith('deepseek-v4-'))
                 throw new Error(`Provider drift detected: expected DeepSeek v4 model, got '${modelId || '(empty)'}'`);
             const apiKey = await requireApiKey(ctx);
-            const [baseModelFromPicker] = modelId.split('::');
-            const [baseModelFromSetting] = selectedModelId().split('::');
+            const isThinkingVariant = modelId.endsWith(THINKING_SUFFIX);
+            const baseModelFromPicker = isThinkingVariant ? modelId.slice(0, -THINKING_SUFFIX.length) : modelId;
+            const baseModelFromSetting = selectedModelId();
             const baseModel = baseModelFromPicker || baseModelFromSetting || 'deepseek-v4-flash';
-            const { thinkingType, reasoningEffort } = (0, thinking_config_1.deriveThinkingConfig)(modelId);
-            const planBiased = isPlanBiasedRequest(messages);
-            const effectiveThinkingType = planBiased && !modelId.includes('::thinking-') ? 'enabled' : thinkingType;
-            const effectiveReasoningEffort = planBiased && !modelId.includes('::thinking-') ? 'max' : reasoningEffort;
+            const extendedOptions = options;
+            const nativeReasoningEffort = extendedOptions.reasoningEffort;
+            const mappedNative = (0, reasoning_effort_1.mapNativeReasoningEffort)(nativeReasoningEffort);
+            const configuredThinkingEffort = selectedReasoningEffort();
+            const effectiveThinkingType = isThinkingVariant
+                ? 'enabled'
+                : (nativeReasoningEffort ? mappedNative.thinkingType : 'disabled');
+            const effectiveReasoningEffort = isThinkingVariant
+                ? configuredThinkingEffort
+                : mappedNative.reasoningEffort;
             const abortController = new AbortController();
             const cancelSub = token.onCancellationRequested(() => abortController.abort());
             const sessionKey = transcriptSessionKey(modelId);
@@ -585,10 +616,11 @@ function activate(ctx) {
                         model: baseModel,
                         messages: toRequestMessages(transcript),
                         thinking: { type: effectiveThinkingType },
-                        stream: false
+                        stream: false,
+                        reasoning_effort: effectiveReasoningEffort
                     };
-                    if (effectiveThinkingType === 'enabled' && effectiveReasoningEffort)
-                        finalizeBody.reasoning_effort = effectiveReasoningEffort;
+                    if (effectiveThinkingType !== 'enabled' || !effectiveReasoningEffort)
+                        delete finalizeBody.reasoning_effort;
                     await ctx.globalState.update(LAST_PAYLOAD_KEY, JSON.stringify(finalizeBody, null, 2));
                     const second = await readDeepSeekStream(`${baseUrl()}/chat/completions`, finalizeBody, apiKey, progress, trace, abortController.signal);
                     finalText = sanitizeFinalText(String(second.content || ''));

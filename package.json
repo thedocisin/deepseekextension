@@ -2,11 +2,11 @@
   "name": "deepseek-chat-agent",
   "displayName": "DeepSeek Chat Pro",
   "description": "Native VS Code language model chat provider backed by DeepSeek v4 APIs.",
-  "version": "0.0.110",
-  "publisher": "thedocisin",
+  "version": "0.1.4",
+  "publisher": "TheDocIsInPlay",
   "license": "MIT",
   "engines": {
-    "vscode": "^1.118.0"
+    "vscode": "^1.113.0"
   },
   "categories": [
     "AI",
@@ -45,6 +45,11 @@
         "category": "DeepSeek"
       },
       {
+        "command": "deepseek.setReasoningEffort",
+        "title": "DeepSeek: Set Thinking Level",
+        "category": "DeepSeek"
+      },
+      {
         "command": "deepseek.openChat",
         "title": "DeepSeek: Open Chat",
         "category": "DeepSeek"
@@ -67,6 +72,15 @@
           "type": "string",
           "default": "deepseek-v4-flash",
           "description": "Selected DeepSeek v4 model"
+        },
+        "deepseekChat.reasoningEffort": {
+          "type": "string",
+          "default": "max",
+          "enum": [
+            "high",
+            "max"
+          ],
+          "description": "Reasoning depth used by thinking model variants."
         }
       }
     },
@@ -140,7 +154,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.15.30",
-    "@types/vscode": "^1.118.0",
+    "@types/vscode": "1.110.0",
     "typescript": "^5.9.3",
     "@vscode/vsce": "^3.6.2"
   }

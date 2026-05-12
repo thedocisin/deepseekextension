@@ -1,21 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deriveThinkingConfig } from './thinking-config';
+import { mapNativeReasoningEffort } from './reasoning-effort';
 
-test('thinking-high variant maps to enabled/high', () => {
-  assert.deepEqual(deriveThinkingConfig('deepseek-v4-flash::thinking-high'), { thinkingType: 'enabled', reasoningEffort: 'high' });
+test('native reasoning low maps to DeepSeek thinking disabled', () => {
+  assert.deepEqual(mapNativeReasoningEffort('low'), { thinkingType: 'disabled' });
 });
 
-test('thinking-max variant maps to enabled/max', () => {
-  assert.deepEqual(deriveThinkingConfig('deepseek-v4-flash::thinking-max'), { thinkingType: 'enabled', reasoningEffort: 'max' });
+test('native reasoning medium maps to DeepSeek enabled/high', () => {
+  assert.deepEqual(mapNativeReasoningEffort('medium'), { thinkingType: 'enabled', reasoningEffort: 'high' });
 });
 
-test('thinking-off variant maps to disabled', () => {
-  assert.deepEqual(deriveThinkingConfig('deepseek-v4-flash::thinking-off'), { thinkingType: 'disabled' });
+test('native reasoning high maps to DeepSeek enabled/max', () => {
+  assert.deepEqual(mapNativeReasoningEffort('high'), { thinkingType: 'enabled', reasoningEffort: 'max' });
 });
 
-test('unknown variant defaults to enabled/high', () => {
-  assert.deepEqual(deriveThinkingConfig('deepseek-v4-pro'), { thinkingType: 'enabled', reasoningEffort: 'high' });
+test('missing native reasoning defaults to DeepSeek enabled/high', () => {
+  assert.deepEqual(mapNativeReasoningEffort(undefined), { thinkingType: 'enabled', reasoningEffort: 'high' });
 });
 
 test('fallback recovers malformed read_file JSON-like payload into structured excerpt', () => {
