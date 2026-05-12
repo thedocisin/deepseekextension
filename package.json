@@ -1,0 +1,147 @@
+{
+  "name": "deepseek-chat-agent",
+  "displayName": "DeepSeek Chat Pro",
+  "description": "Native VS Code language model chat provider backed by DeepSeek v4 APIs.",
+  "version": "0.0.110",
+  "publisher": "thedocisin",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.118.0"
+  },
+  "categories": [
+    "AI",
+    "Chat",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "deepseek",
+    "v4",
+    "llm",
+    "reasoning",
+    "copilot"
+  ],
+  "icon": "icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thedocisin/lim.git"
+  },
+  "bugs": {
+    "url": "https://github.com/thedocisin/lim/issues"
+  },
+  "activationEvents": [
+    "onLanguageModelChatProvider:deepseek"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "deepseek.setApiKey",
+        "title": "DeepSeek: Set API Key",
+        "category": "DeepSeek"
+      },
+      {
+        "command": "deepseek.selectModel",
+        "title": "DeepSeek: Select v4 Model",
+        "category": "DeepSeek"
+      },
+      {
+        "command": "deepseek.openChat",
+        "title": "DeepSeek: Open Chat",
+        "category": "DeepSeek"
+      },
+      {
+        "command": "deepseek.showLastPayload",
+        "title": "DeepSeek: Show Last Payload",
+        "category": "DeepSeek"
+      }
+    ],
+    "configuration": {
+      "title": "DeepSeek Chat Agent",
+      "properties": {
+        "deepseekChat.baseUrl": {
+          "type": "string",
+          "default": "https://api.deepseek.com",
+          "description": "DeepSeek API base URL"
+        },
+        "deepseekChat.selectedModel": {
+          "type": "string",
+          "default": "deepseek-v4-flash",
+          "description": "Selected DeepSeek v4 model"
+        }
+      }
+    },
+    "languageModelChatProviders": [
+      {
+        "vendor": "deepseek",
+        "displayName": "DeepSeek"
+      }
+    ],
+    "languageModelTools": [
+      {
+        "name": "read_file",
+        "toolReferenceName": "read_file",
+        "canBeReferencedInPrompt": true,
+        "displayName": "Read File",
+        "modelDescription": "Use this tool to read a workspace file by absolute path, optionally bounded by startLine and endLine. Returns JSON with filePath, startLine, endLine, and content. Use when exact file contents are required before answering. Do not use for network calls or shell commands.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "filePath": {
+              "type": "string",
+              "description": "Absolute file path inside the local workspace."
+            },
+            "startLine": {
+              "type": "number",
+              "description": "1-based inclusive start line."
+            },
+            "endLine": {
+              "type": "number",
+              "description": "1-based inclusive end line."
+            }
+          },
+          "required": [
+            "filePath"
+          ]
+        }
+      },
+      {
+        "name": "read_git_state",
+        "toolReferenceName": "read_git_state",
+        "canBeReferencedInPrompt": true,
+        "displayName": "Read Git State",
+        "modelDescription": "Read repository branch and file change metadata using VS Code Git extension APIs. Use for read-only repo status context.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "includeDiffSummary": {
+              "type": "boolean",
+              "description": "Include changed file path lists."
+            }
+          }
+        }
+      },
+      {
+        "name": "list_tasks",
+        "toolReferenceName": "list_tasks",
+        "canBeReferencedInPrompt": true,
+        "displayName": "List Tasks",
+        "modelDescription": "List VS Code task metadata (name, source, scope) in a read-only way.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "package": "vsce package --no-dependencies",
+    "test": "npm run build && node --test dist/tool-parser.test.js dist/extension.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.30",
+    "@types/vscode": "^1.118.0",
+    "typescript": "^5.9.3",
+    "@vscode/vsce": "^3.6.2"
+  }
+}
