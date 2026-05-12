@@ -1,3 +1,6 @@
+![DeepSeek V4 Supported](https://img.shields.io/badge/DeepSeek-V4_Supported-blue?logo=deepseek)
+![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
+
 # DeepSeek Chat Pro
 
 Native VS Code language model provider for DeepSeek v4. Optimized for high-speed reasoning and complex workspace tasks.
