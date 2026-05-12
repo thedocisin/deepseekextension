@@ -1,0 +1,8 @@
+title = "deepseekextension gitleaks config"
+
+[allowlist]
+description = "Global allowlist"
+paths = [
+  '''^node_modules/''',
+  '''^dist/'''
+]
