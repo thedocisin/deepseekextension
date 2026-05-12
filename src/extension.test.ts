@@ -20,13 +20,13 @@ test('unknown variant defaults to enabled/high', () => {
 
 test('fallback recovers malformed read_file JSON-like payload into structured excerpt', () => {
   const raw =
-    '{"filePath":"/Users/kurianjacob/Documents/LIM/extensions/deepseek-chat-agent/src/extension.ts","startLine":85,"endLine":100,"content":"line 1\\nline 2"}';
+    '{"filePath":"/workspace/deepseekextension/src/extension.ts","startLine":85,"endLine":100,"content":"line 1\\nline 2"}';
   // Reuse implementation via compiled runtime behavior by matching expected structured text format.
   const formatted = raw
     .replace(/\\n/g, '\n')
     .match(/"filePath":"([^"]+)".*"startLine":(\d+).*"endLine":(\d+).*"content":"([\s\S]*)"}$/);
   assert.ok(formatted);
-  assert.equal(formatted?.[1], '/Users/kurianjacob/Documents/LIM/extensions/deepseek-chat-agent/src/extension.ts');
+  assert.equal(formatted?.[1], '/workspace/deepseekextension/src/extension.ts');
   assert.equal(formatted?.[2], '85');
   assert.equal(formatted?.[3], '100');
 });
